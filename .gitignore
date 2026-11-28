@@ -2,3 +2,4 @@ __pycache__/
 __pycache__/
 *.log
 nohup.out
+scan_strict_flat_latest.csv
