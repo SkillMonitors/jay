@@ -1,0 +1,15 @@
+index,setup_date,setup_time,close,flat_cloud_top,target_pct,touch_date,touch_time,days_to_touch,touch_price
+Bank Nifty,Fri 07-Jan-2022,15:30 (daily close),37740,38579,2.22,Wed 12-Jan-2022,n/a (older than hourly data),3,38720
+Nifty 50,Tue 25-Jan-2022,15:30 (daily close),17278,17507,1.33,Tue 01-Feb-2022,n/a (older than hourly data),4,17529
+Sensex,Tue 25-Jan-2022,15:30 (daily close),57858,58689,1.44,Tue 01-Feb-2022,n/a (older than hourly data),4,58689
+Bank Nifty,Thu 07-Jul-2022,15:30 (daily close),34920,35884,2.76,Wed 20-Jul-2022,n/a (older than hourly data),9,36061
+Nifty Midcap 50,Mon 06-Mar-2023,15:30 (daily close),8681,8731,0.58,Wed 08-Mar-2023,n/a (older than hourly data),1,8731
+Bank Nifty,Wed 08-Mar-2023,15:30 (daily close),41577,41786,0.5,Thu 13-Apr-2023,n/a (older than hourly data),23,41786
+Bank Nifty,Mon 25-Sep-2023,15:30 (daily close),44766,44858,0.2,Fri 01-Dec-2023,n/a (older than hourly data),45,44858
+Nifty 50,Wed 15-Nov-2023,15:30 (daily close),19675,19723,0.24,Thu 16-Nov-2023,n/a (older than hourly data),1,19723
+Bank Nifty,Tue 08-Oct-2024,15:30 (daily close),51021,51506,0.95,Wed 09-Oct-2024,09:15,1,51506
+Nifty 50,Thu 02-Jan-2025,15:30 (daily close),24189,24770,2.4,no touch in 60 days,,,
+Sensex,Thu 02-Jan-2025,15:30 (daily close),79944,81390,1.81,no touch in 60 days,,,
+Nifty 50,Wed 01-Oct-2025,15:30 (daily close),24836,25003,0.67,Mon 06-Oct-2025,10:15,2,25003
+Nifty 50,Wed 13-May-2026,15:30 (daily close),23413,24262,3.63,Fri 03-Jul-2026,09:15,35,24376
+Bank Nifty,Thu 14-May-2026,15:30 (daily close),54129,55860,3.2,Fri 12-Jun-2026,09:15,20,55934
