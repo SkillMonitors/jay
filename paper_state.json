@@ -4,5 +4,21 @@
  "spreads": [],
  "trend": null,
  "closed": [],
- "events": []
+ "events": [],
+ "crypto": {},
+ "crypto_status": {
+  "BTC": {
+   "close": 59321.421875,
+   "above_cloud": false,
+   "tenkan_above_kijun": false,
+   "date": "2026-11-28"
+  },
+  "ETH": {
+   "close": 1645.990966796875,
+   "above_cloud": false,
+   "tenkan_above_kijun": false,
+   "date": "2026-11-28"
+  }
+ },
+ "crypto_last": "2026-11-28"
 }
