@@ -50,6 +50,26 @@ def plan(name, df, i, step, lot, weekly):
     # exit date = 10 trading days after the signal (approximate with business days)
     exit_d = (pd.Timestamp(d0) + pd.offsets.BDay(HOLD)).date()
     return dict(name=name, signal_date=d0, days_ago=len(df) - 1 - i, close=round(S0, 2), target=round(target, 2), target_pct=round(100 * (target / S0 - 1), 2), buy_call=K0, sell_call=K1, expiry=e, est_pay_per_unit=round(deb, 2) if np.isfinite(deb) else None, est_pay_per_lot_Rs=round(deb * lot) if lot and np.isfinite(deb) else None, max_profit_per_lot_Rs=round(((K1 - K0) - deb) * lot) if lot and np.isfinite(deb) else None, time_exit_date=exit_d)
+def check_green(df, back):
+    """BEARISH mirror: a candle closes INSIDE a GREEN cloud (Senkou A above B) after the previous candle closed ABOVE it, and the cloud BOTTOM is flat for the next >= 10 days. Target = the flat cloud bottom."""
+    if len(df) < 120: return [], None
+    Ap, Bp, top, bot = cloud(df); C = df.Close.values; N = len(df); hits = []
+    for i in range(N - back, N):
+        if i < 1 or np.isnan(top[i]) or np.isnan(top[i - 1]): continue
+        win = bot[i:i + 10]
+        if np.isnan(win).any() or not np.all(win == win[0]): continue
+        if C[i - 1] > top[i - 1] and bot[i] <= C[i] <= top[i] and Ap[i] > Bp[i] and C[i] > bot[i]: hits.append(i)
+    j = N - 1; win = bot[j:j + 10]; state = None
+    if not np.isnan(top[j]) and Ap[j] > Bp[j] and not np.isnan(win).any() and np.all(win == win[0]) and ((C[j] > top[j] and 100 * (C[j] / top[j] - 1) <= 6) or bot[j] < C[j] <= top[j]):
+        state = dict(where=('INSIDE the green cloud (entry already passed)' if C[j] <= top[j] else 'ABOVE the green cloud'), top=top[j], bot=bot[j], close=C[j], dist_bottom=100 * (bot[j] / C[j] - 1), dist_top=100 * (top[j] / C[j] - 1))
+    return hits, state
+def put(S, K, T, v, r=0.065): return call(S, K, T, v) - S + K * math.exp(-r * T) if T > 1e-9 else max(K - S, 0.0)
+def plan_bear(name, df, i, step, lot, weekly):
+    Ap, Bp, top, bot = cloud(df); S0 = df.Close.iloc[i]; d0 = df.index[i].date(); target = bot[i]
+    rv = np.log(df.Close).diff().iloc[:i + 1].rolling(20).std().iloc[-1] * math.sqrt(252); iv = 1.1 * rv if np.isfinite(rv) else np.nan
+    e = [x for x in expiries(d0, weekly) if (x - d0).days >= MINDAYS][0]; K0 = round(S0 / step) * step; K1 = min(round(S0 * (1 - WIDTH) / step) * step, K0 - step)
+    T = (e - d0).days / 365 + .1 / 365; deb = put(S0, K0, T, iv) - put(S0, K1, T, iv) if np.isfinite(iv) else np.nan; exit_d = (pd.Timestamp(d0) + pd.offsets.BDay(HOLD)).date()
+    return dict(name=name, side="BEAR", signal_date=d0, days_ago=len(df) - 1 - i, close=round(S0, 2), target=round(target, 2), target_pct=round(100 * (target / S0 - 1), 2), buy_put=K0, sell_put=K1, expiry=e, est_pay_per_unit=round(deb, 2) if np.isfinite(deb) else None, est_pay_per_lot_Rs=round(deb * lot) if lot and np.isfinite(deb) else None, max_profit_per_lot_Rs=round(((K0 - K1) - deb) * lot) if lot and np.isfinite(deb) else None, time_exit_date=exit_d)
 def get(sym):
     d = yf.download(sym, period="2y", interval="1d", progress=False, auto_adjust=False)
     if d is None or len(d) == 0: return None
@@ -58,7 +78,7 @@ def stock_list():
     try: return sorted(pd.read_csv("stocks_daily.csv.gz", usecols=["Ticker"]).Ticker.unique())
     except Exception: return []
 if __name__ == "__main__":
-    out = []; watch = []; asof = None; DFS = {}
+    out = []; watch = []; asof = None; DFS = {}; gout = []; gwatch = []
     if CHARTS: os.makedirs('charts', exist_ok=True)
     for name, (sym, step, lot, weekly) in IDX.items():
         df = get(sym)
@@ -66,6 +86,9 @@ if __name__ == "__main__":
         asof = df.index[-1].date(); DFS[name] = df; hits, st = check(df, BACK)
         for i in hits: out.append(plan(name, df, i, step, lot, weekly))
         if st and not hits: watch.append((name, st))
+        gh, gst = check_green(df, BACK)
+        for i in gh: gout.append(plan_bear(name, df, i, step, lot, weekly))
+        if gst and not gh: gwatch.append((name, gst))
     if STOCKS:
         for tk in stock_list():
             df = get(tk.replace("&", "%26") + ".NS") if False else get(tk + ".NS")
@@ -73,6 +96,9 @@ if __name__ == "__main__":
             DFS[tk] = df; hits, st = check(df, BACK)
             for i in hits: out.append(plan(tk, df, i, 1.0 if df.Close.iloc[-1] < 500 else 5.0 if df.Close.iloc[-1] < 5000 else 10.0, None, False))
             if st and not hits: watch.append((tk, st))
+            gh, gst = check_green(df, BACK)
+            for i in gh: gout.append(plan_bear(tk, df, i, 1.0 if df.Close.iloc[-1] < 500 else 5.0 if df.Close.iloc[-1] < 5000 else 10.0, None, False))
+            if gst and not gh: gwatch.append((tk, gst))
     print(f"\nSTRICT FLAT-CLOUD SCAN | data up to {asof} | looking back {BACK} session(s)\n" + "=" * 100)
     if out:
         R = pd.DataFrame(out); pd.set_option("display.width", 250); pd.set_option("display.max_columns", 30); print("SETUPS FOUND:"); print(R.to_string(index=False)); R.to_csv("scan_strict_flat_latest.csv", index=False)
@@ -85,3 +111,14 @@ if __name__ == "__main__":
         print(f"  {n:16s} {st_['where']} | close {st_['close']:.2f} | cloud {st_['bot']:.2f}-{st_['top']:.2f} | cloud bottom {st_['dist_bottom']:+.1f}% from the close, flat top {st_['dist_top']:+.1f}% above the close\n      TradingView: {tv_link(n)}")
         if CHARTS: print(f"      chart image: {make_chart(n, DFS[n], 'charts/' + n.replace(' ', '_').replace('&', '_') + '_watch.png', 'WATCH: %s; flat top %+.1f%% from the close' % (st_['where'], st_['dist_top']))}")
     if not watch: print("  none")
+    print("\n" + "=" * 100 + "\nBEARISH SETUP (strict GREEN-cloud entry from the top, flat cloud bottom): BUY ATM put / SELL put 1.9% below, expiry >= 10 days, exit at the cloud bottom else day 10")
+    if gout:
+        for r in gout:
+            print(f"\n>>> BEAR {r['name']}: closed {r['close']} inside the green cloud (signal {r['signal_date']}). Target = flat cloud bottom {r['target']} ({r['target_pct']}%). Plan: BUY {r['buy_put']} put / SELL {r['sell_put']} put, expiry {r['expiry']}; exit at target, else close by {r['time_exit_date']}. Est. cost per lot Rs{r['est_pay_per_lot_Rs']}, max profit Rs{r['max_profit_per_lot_Rs']} (model)\n    TradingView: {tv_link(r['name'])}")
+            if CHARTS: print(f"    chart image: {make_chart(r['name'], DFS[r['name']], 'charts/' + r['name'].replace(' ', '_') + '_bear_setup.png', 'STRICT GREEN-CLOUD SETUP (bearish) today', edge='bottom')}")
+    else: print("No new bearish setups.")
+    print("BEARISH WATCHLIST (flat-bottom green cloud: ABOVE it within 6% = could trigger soon; INSIDE it = entry already passed):")
+    for n, g_ in gwatch:
+        print(f"  {n:16s} {g_['where']} | close {g_['close']:.2f} | cloud {g_['bot']:.2f}-{g_['top']:.2f} | flat bottom {g_['dist_bottom']:+.1f}% from the close\n      TradingView: {tv_link(n)}")
+        if CHARTS: print(f"      chart image: {make_chart(n, DFS[n], 'charts/' + n.replace(' ', '_').replace('&', '_') + '_bearwatch.png', 'BEAR WATCH: %s; flat bottom %+.1f%% from the close' % (g_['where'], g_['dist_bottom']), edge='bottom')}")
+    if not gwatch: print("  none")

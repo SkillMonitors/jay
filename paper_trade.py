@@ -2,6 +2,7 @@
 """PAPER TRADING of the Rs 10 lakh plan (no real orders, ever). Run once a day after the close (the scheduled task does this).
  1) SPREADS: strict flat-cloud setup on Nifty 50, Bank Nifty, Nifty Midcap 50 -> paper BULL CALL SPREAD (buy ATM call / sell call ~1.9% above), expiry >= 10 days away, size = Rs 20,000 risk / max loss per lot (at least 1 lot), total open risk capped at 6% (Rs 60,000).
     Exit: price touches the flat cloud top, else close after 10 trading days (or at expiry if sooner).
+ 1b) BEARISH mirror: strict GREEN-cloud entry from the top (cloud bottom flat >= 10 days) -> paper BEAR PUT SPREAD (buy ATM put / sell put ~1.9% below), same sizing, caps and 10-day exit; target = the flat cloud bottom.
  2) TREND sleeve: Rs 4 lakh paper-bought into Nifty when the daily close breaks ABOVE the cloud top; sold when Tenkan crosses below Kijun.
  3) CRYPTO trend sleeve (Delta Exchange idea): BTC and ETH, Rs 50,000 paper each (5% + 5%), long only, 1x, no leverage: buy at the daily close (00:00 UTC = 5:30 am IST) that breaks ABOVE the cloud top, sell when Tenkan crosses below Kijun; 0.1% round-trip fee; P&L in Rs on the % move (FX ignored).
 Option prices are MODEL estimates (Black-Scholes, vol 1.1 x 20d realised, held at entry); real fills will differ - use --fill to record your real prices later. State: paper_state.json, events: paper_log.csv, summary: paper_report.md.
@@ -9,7 +10,7 @@ Usage: python3 paper_trade.py            (process everything up to the latest cl
        python3 paper_trade.py --replay 2025-09-01   (start a fresh simulated state from that date to test the logic; writes paper_replay_*.* only)"""
 import sys, json, math, os, datetime as dt
 import numpy as np, pandas as pd
-from scan_strict_flat import cloud, check, call, expiries, get
+from scan_strict_flat import cloud, check, check_green, call, put, expiries, get
 from chart_links import tv_link
 CAP = 1_000_000; RISK = 20_000; RISK_CAP = 60_000; TREND_AMT = 400_000; HOLD = 10; WIDTH = 0.019
 CRYPTO = {"BTC": ("BTC-USD", 50_000), "ETH": ("ETH-USD", 50_000)}
@@ -34,21 +35,24 @@ def process(S, data, dates, new_alerts):
             sd = pd.Timestamp(p["signal"]); bars_since = len(df.loc[sd:d]) - 1
             if bars_since < 1: continue
             row = df.loc[d]; e = pd.Timestamp(p["expiry"]); done = None; S1 = row.Close
-            if row.Open >= p["target"] or row.High >= p["target"]: done = "TARGET"; S1 = max(row.Open, p["target"]) if row.Open >= p["target"] else p["target"]
+            bear = p.get("side", "bull") == "bear"
+            if bear and (row.Open <= p["target"] or row.Low <= p["target"]): done = "TARGET"; S1 = min(row.Open, p["target"]) if row.Open <= p["target"] else p["target"]
+            elif not bear and (row.Open >= p["target"] or row.High >= p["target"]): done = "TARGET"; S1 = max(row.Open, p["target"]) if row.Open >= p["target"] else p["target"]
             elif bars_since >= HOLD: done = "TIME EXIT"
             elif d >= e: done = "EXPIRY"
             T = max((e - d).days, 0) / 365 + .5 / 365
-            val = max(S1 - p["K0"], 0) - max(S1 - p["K1"], 0) if d >= e else bs_spread(S1, p["K0"], p["K1"], T, p["iv"])
+            if bear: val = max(p["K0"] - S1, 0) - max(p["K1"] - S1, 0) if d >= e else put(S1, p["K0"], T, p["iv"]) - put(S1, p["K1"], T, p["iv"])
+            else: val = max(S1 - p["K0"], 0) - max(S1 - p["K1"], 0) if d >= e else bs_spread(S1, p["K0"], p["K1"], T, p["iv"])
             pl = (val - p["debit"] - p["cost"]) * p["lot"] * p["lots"]
             if done:
-                p.update(status="closed", exit_date=str(d.date()), exit_reason=done, pl=round(pl)); log_event(S, f"EXIT {p['index']} bull call spread {p['K0']}/{p['K1']} ({p['signal']}) -> {done} on {d.date()}, paper P&L Rs{pl:,.0f}", "EXIT"); new_alerts.append(S["events"][-1]["msg"])
+                p.update(status="closed", exit_date=str(d.date()), exit_reason=done, pl=round(pl)); log_event(S, f"EXIT {p['index']} {'BEAR put spread' if bear else 'bull call spread'} {p['K0']}/{p['K1']} ({p['signal']}) -> {done} on {d.date()}, paper P&L Rs{pl:,.0f}", "EXIT"); new_alerts.append(S["events"][-1]["msg"])
             else: p["mtm"] = round(pl); p["last_price_date"] = str(d.date())
         # ---- new spread signals (use only data up to d)
         for name, (sym, step, lot, weekly) in IDX.items():
             df = data[name]
             if d not in df.index: continue
             i = df.index.get_loc(d); hits, _ = check(df.iloc[:i + 1], 1)
-            if not hits or any(q["index"] == name and q["signal"] == str(d.date()) for q in S["spreads"]): continue
+            if not hits or any(q["index"] == name and q["signal"] == str(d.date()) and q.get("side", "bull") == "bull" for q in S["spreads"]): continue
             dfi = df.iloc[:i + 1]; S0 = dfi.Close.iloc[-1]; A_, B_, tp, bt = cloud(dfi); target = tp[len(dfi) - 1]; iv = vol(dfi, len(dfi) - 1)
             e = [x for x in expiries(d.date(), weekly) if (x - d.date()).days >= 10][0]; K0 = round(S0 / step) * step; K1 = max(round(S0 * (1 + WIDTH) / step) * step, K0 + step); T0 = (e - d.date()).days / 365 + .1 / 365
             a0, b0 = call(S0, K0, T0, iv), call(S0, K1, T0, iv); debit = a0 - b0; cost = 0.02 * (a0 + b0); risk_lot = (debit + cost) * lot
@@ -56,6 +60,19 @@ def process(S, data, dates, new_alerts):
             if openrisk + risk_lot * lots > RISK_CAP: new_alerts.append(log_event(S, f"SKIPPED {name} setup on {d.date()} (open risk would exceed Rs{RISK_CAP:,})", "SKIP")); continue
             S["spreads"].append(dict(index=name, signal=str(d.date()), entry_close=round(S0, 2), target=round(float(target), 2), K0=K0, K1=K1, expiry=str(e), lots=lots, lot=lot, iv=float(iv), debit=float(debit), cost=float(cost), risk=round(risk_lot * lots), exit_by=str((pd.Timestamp(d) + pd.offsets.BDay(HOLD)).date()), status="open", mtm=0))
             new_alerts.append(log_event(S, f"ENTRY {name}: strict flat-cloud setup on {d.date()} (close {S0:,.0f}, target {target:,.0f}, +{100*(target/S0-1):.1f}%). PAPER BUY {K0} call / SELL {K1} call, expiry {e}, {lots} lot(s), est. cost Rs{debit*lot*lots:,.0f}, max loss ~Rs{risk_lot*lots:,.0f}; exit at target else by {S['spreads'][-1]['exit_by']}. Chart: {tv_link(name)}", "ENTRY"))
+        # ---- BEARISH setups: strict GREEN-cloud entry from the top -> bear put spread (buy ATM put / sell put 1.9% below)
+        for name, (sym, step, lot, weekly) in IDX.items():
+            df = data[name]
+            if d not in df.index: continue
+            i = df.index.get_loc(d); hits, _ = check_green(df.iloc[:i + 1], 1)
+            if not hits or any(q["index"] == name and q["signal"] == str(d.date()) and q.get("side") == "bear" for q in S["spreads"]): continue
+            dfi = df.iloc[:i + 1]; S0 = dfi.Close.iloc[-1]; A_, B_, tp, bt = cloud(dfi); target = bt[len(dfi) - 1]; iv = vol(dfi, len(dfi) - 1)
+            e = [x for x in expiries(d.date(), weekly) if (x - d.date()).days >= 10][0]; K0 = round(S0 / step) * step; K1 = min(round(S0 * (1 - WIDTH) / step) * step, K0 - step); T0 = (e - d.date()).days / 365 + .1 / 365
+            a0, b0 = put(S0, K0, T0, iv), put(S0, K1, T0, iv); debit = a0 - b0; cost = 0.02 * (a0 + b0); risk_lot = (debit + cost) * lot
+            lots = max(1, int(RISK // risk_lot)); openrisk = sum(q["risk"] for q in S["spreads"] if q["status"] == "open")
+            if openrisk + risk_lot * lots > RISK_CAP: new_alerts.append(log_event(S, f"SKIPPED BEAR {name} setup on {d.date()} (open risk would exceed Rs{RISK_CAP:,})", "SKIP")); continue
+            S["spreads"].append(dict(side="bear", index=name, signal=str(d.date()), entry_close=round(S0, 2), target=round(float(target), 2), K0=K0, K1=K1, expiry=str(e), lots=lots, lot=lot, iv=float(iv), debit=float(debit), cost=float(cost), risk=round(risk_lot * lots), exit_by=str((pd.Timestamp(d) + pd.offsets.BDay(HOLD)).date()), status="open", mtm=0))
+            new_alerts.append(log_event(S, f"ENTRY BEAR {name}: strict GREEN-cloud setup (entered from the top) on {d.date()} (close {S0:,.0f}, target = flat cloud bottom {target:,.0f}, {100*(target/S0-1):.1f}%). PAPER BUY {K0} put / SELL {K1} put, expiry {e}, {lots} lot(s), est. cost Rs{debit*lot*lots:,.0f}, max loss ~Rs{risk_lot*lots:,.0f}; exit at target else by {S['spreads'][-1]['exit_by']}. Chart: {tv_link(name)}", "ENTRY"))
         # ---- trend sleeve (Nifty)
         if d in nf.index:
             i = nf.index.get_loc(d); C = nf.Close.values; t = S["trend"]
@@ -92,8 +109,8 @@ def report(S, data):
     openp = [p for p in S["spreads"] if p["status"] == "open"]; unreal = sum(p.get("mtm", 0) for p in openp) + (S["trend"].get("mtm", 0) if S["trend"] else 0) + sum(v.get("mtm", 0) for v in S.get("crypto", {}).values() if v)
     closed_sp = [p for p in S["spreads"] if p["status"] == "closed"]; w = sum(1 for p in closed_sp if p["pl"] > 0)
     L = [f"# Paper trading report (as of {S['last_processed']})", "", f"Paper capital Rs{CAP:,} | realised P&L Rs{realized:,.0f} | open (unrealised) Rs{unreal:,.0f} | paper equity ~Rs{CAP+realized+unreal:,.0f}", f"Closed spreads: {len(closed_sp)} ({w} wins / {len(closed_sp)-w} losses) | open spreads: {len(openp)} | trend: {'IN since ' + S['trend']['entry_date'] if S['trend'] else 'flat'}", ""]
-    if openp: L += ["## Open spreads", "", "| index | signal | buy/sell | expiry | lots | target | exit by | MTM Rs |", "|---|---|---|---|---|---|---|---|"] + [f"| {p['index']} | {p['signal']} | {p['K0']}/{p['K1']} | {p['expiry']} | {p['lots']} | {p['target']} | {p['exit_by']} | {p.get('mtm',0):,} |" for p in openp] + [""] + [f"- {p['index']} chart: {tv_link(p['index'])}" for p in openp] + [""]
-    if closed_sp: L += ["## Closed spreads", "", "| index | signal | buy/sell | exit | reason | P&L Rs |", "|---|---|---|---|---|---|"] + [f"| {p['index']} | {p['signal']} | {p['K0']}/{p['K1']} | {p['exit_date']} | {p['exit_reason']} | {p['pl']:,} |" for p in closed_sp] + [""]
+    if openp: L += ["## Open spreads", "", "| index | side | signal | buy/sell | expiry | lots | target | exit by | MTM Rs |", "|---|---|---|---|---|---|---|---|---|"] + [f"| {p['index']} | {p.get('side', 'bull')} | {p['signal']} | {p['K0']}/{p['K1']} | {p['expiry']} | {p['lots']} | {p['target']} | {p['exit_by']} | {p.get('mtm',0):,} |" for p in openp] + [""] + [f"- {p['index']} chart: {tv_link(p['index'])}" for p in openp] + [""]
+    if closed_sp: L += ["## Closed spreads", "", "| index | side | signal | buy/sell | exit | reason | P&L Rs |", "|---|---|---|---|---|---|---|"] + [f"| {p['index']} | {p.get('side', 'bull')} | {p['signal']} | {p['K0']}/{p['K1']} | {p['exit_date']} | {p['exit_reason']} | {p['pl']:,} |" for p in closed_sp] + [""]
     tc = [c for c in S["closed"] if c["kind"] == "trend"]
     if tc: L += ["## Closed trend trades", "", "| entry | exit | P&L Rs |", "|---|---|---|"] + [f"| {c['entry_date']} | {c['exit_date']} | {c['pl']:,} |" for c in tc] + [""]
     cc = [c for c in S["closed"] if c["kind"].startswith("crypto")]
