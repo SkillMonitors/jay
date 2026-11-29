@@ -10,6 +10,7 @@ Usage: python3 paper_trade.py            (process everything up to the latest cl
 import sys, json, math, os, datetime as dt
 import numpy as np, pandas as pd
 from scan_strict_flat import cloud, check, call, expiries, get
+from chart_links import tv_link
 CAP = 1_000_000; RISK = 20_000; RISK_CAP = 60_000; TREND_AMT = 400_000; HOLD = 10; WIDTH = 0.019
 CRYPTO = {"BTC": ("BTC-USD", 50_000), "ETH": ("ETH-USD", 50_000)}
 IDX = {"Nifty 50": ("^NSEI", 50, 65, True), "Bank Nifty": ("^NSEBANK", 100, 30, False), "Nifty Midcap 50": ("^NSEMDCP50", 25, 120, False)}
@@ -54,12 +55,12 @@ def process(S, data, dates, new_alerts):
             lots = max(1, int(RISK // risk_lot)); openrisk = sum(q["risk"] for q in S["spreads"] if q["status"] == "open")
             if openrisk + risk_lot * lots > RISK_CAP: new_alerts.append(log_event(S, f"SKIPPED {name} setup on {d.date()} (open risk would exceed Rs{RISK_CAP:,})", "SKIP")); continue
             S["spreads"].append(dict(index=name, signal=str(d.date()), entry_close=round(S0, 2), target=round(float(target), 2), K0=K0, K1=K1, expiry=str(e), lots=lots, lot=lot, iv=float(iv), debit=float(debit), cost=float(cost), risk=round(risk_lot * lots), exit_by=str((pd.Timestamp(d) + pd.offsets.BDay(HOLD)).date()), status="open", mtm=0))
-            new_alerts.append(log_event(S, f"ENTRY {name}: strict flat-cloud setup on {d.date()} (close {S0:,.0f}, target {target:,.0f}, +{100*(target/S0-1):.1f}%). PAPER BUY {K0} call / SELL {K1} call, expiry {e}, {lots} lot(s), est. cost Rs{debit*lot*lots:,.0f}, max loss ~Rs{risk_lot*lots:,.0f}; exit at target else by {S['spreads'][-1]['exit_by']}", "ENTRY"))
+            new_alerts.append(log_event(S, f"ENTRY {name}: strict flat-cloud setup on {d.date()} (close {S0:,.0f}, target {target:,.0f}, +{100*(target/S0-1):.1f}%). PAPER BUY {K0} call / SELL {K1} call, expiry {e}, {lots} lot(s), est. cost Rs{debit*lot*lots:,.0f}, max loss ~Rs{risk_lot*lots:,.0f}; exit at target else by {S['spreads'][-1]['exit_by']}. Chart: {tv_link(name)}", "ENTRY"))
         # ---- trend sleeve (Nifty)
         if d in nf.index:
             i = nf.index.get_loc(d); C = nf.Close.values; t = S["trend"]
             if t is None and i > 1 and not np.isnan(top[i]) and not np.isnan(top[i - 1]) and C[i] > top[i] and C[i - 1] <= top[i - 1]:
-                S["trend"] = dict(entry_date=str(d.date()), entry=float(C[i]), amount=TREND_AMT); new_alerts.append(log_event(S, f"ENTRY TREND: Nifty closed {C[i]:,.0f} above the cloud top ({top[i]:,.0f}) on {d.date()}. PAPER BUY Rs{TREND_AMT:,} of Nifty (ETF); exit when Tenkan crosses below Kijun", "ENTRY"))
+                S["trend"] = dict(entry_date=str(d.date()), entry=float(C[i]), amount=TREND_AMT); new_alerts.append(log_event(S, f"ENTRY TREND: Nifty closed {C[i]:,.0f} above the cloud top ({top[i]:,.0f}) on {d.date()}. PAPER BUY Rs{TREND_AMT:,} of Nifty (ETF); exit when Tenkan crosses below Kijun. Chart: {tv_link('Nifty 50')}", "ENTRY"))
             elif t is not None and i > 1 and tenk[i] < kij[i] and tenk[i - 1] >= kij[i - 1] and str(d.date()) > t["entry_date"]:
                 pl = t["amount"] * (C[i] / t["entry"] - 1) - 0.001 * t["amount"]; S["closed"].append(dict(kind="trend", entry_date=t["entry_date"], exit_date=str(d.date()), pl=round(pl))); S["trend"] = None
                 new_alerts.append(log_event(S, f"EXIT TREND: Tenkan crossed below Kijun on {d.date()} (Nifty {C[i]:,.0f}) - paper sell, P&L Rs{pl:,.0f}", "EXIT"))
@@ -79,7 +80,7 @@ def process_crypto(S, cdata, start, new_alerts):
             if d < start: continue
             t = S["crypto"].get(name)
             if t is None and not np.isnan(top[i]) and not np.isnan(top[i - 1]) and C[i] > top[i] and C[i - 1] <= top[i - 1]:
-                S["crypto"][name] = dict(entry_date=str(d.date()), entry=float(C[i]), amount=amt); new_alerts.append(log_event(S, f"ENTRY CRYPTO {name}: daily close {C[i]:,.0f} broke ABOVE the cloud top ({top[i]:,.0f}) on {d.date()} (candle closes 00:00 UTC = 05:30 IST). PAPER BUY Rs{amt:,} of {name} (1x, long only); sell when Tenkan crosses below Kijun", "ENTRY"))
+                S["crypto"][name] = dict(entry_date=str(d.date()), entry=float(C[i]), amount=amt); new_alerts.append(log_event(S, f"ENTRY CRYPTO {name}: daily close {C[i]:,.0f} broke ABOVE the cloud top ({top[i]:,.0f}) on {d.date()} (candle closes 00:00 UTC = 05:30 IST). PAPER BUY Rs{amt:,} of {name} (1x, long only); sell when Tenkan crosses below Kijun. Chart: {tv_link(name)}", "ENTRY"))
             elif t is not None and tenk[i] < kij[i] and tenk[i - 1] >= kij[i - 1] and str(d.date()) > t["entry_date"]:
                 pl = t["amount"] * (C[i] / t["entry"] - 1) - 0.001 * t["amount"]; S["closed"].append(dict(kind=f"crypto-{name}", entry_date=t["entry_date"], exit_date=str(d.date()), pl=round(pl))); S["crypto"][name] = None
                 new_alerts.append(log_event(S, f"EXIT CRYPTO {name}: Tenkan crossed below Kijun on {d.date()} ({name} {C[i]:,.0f}) - paper sell, P&L Rs{pl:,.0f}", "EXIT"))
@@ -91,7 +92,7 @@ def report(S, data):
     openp = [p for p in S["spreads"] if p["status"] == "open"]; unreal = sum(p.get("mtm", 0) for p in openp) + (S["trend"].get("mtm", 0) if S["trend"] else 0) + sum(v.get("mtm", 0) for v in S.get("crypto", {}).values() if v)
     closed_sp = [p for p in S["spreads"] if p["status"] == "closed"]; w = sum(1 for p in closed_sp if p["pl"] > 0)
     L = [f"# Paper trading report (as of {S['last_processed']})", "", f"Paper capital Rs{CAP:,} | realised P&L Rs{realized:,.0f} | open (unrealised) Rs{unreal:,.0f} | paper equity ~Rs{CAP+realized+unreal:,.0f}", f"Closed spreads: {len(closed_sp)} ({w} wins / {len(closed_sp)-w} losses) | open spreads: {len(openp)} | trend: {'IN since ' + S['trend']['entry_date'] if S['trend'] else 'flat'}", ""]
-    if openp: L += ["## Open spreads", "", "| index | signal | buy/sell | expiry | lots | target | exit by | MTM Rs |", "|---|---|---|---|---|---|---|---|"] + [f"| {p['index']} | {p['signal']} | {p['K0']}/{p['K1']} | {p['expiry']} | {p['lots']} | {p['target']} | {p['exit_by']} | {p.get('mtm',0):,} |" for p in openp] + [""]
+    if openp: L += ["## Open spreads", "", "| index | signal | buy/sell | expiry | lots | target | exit by | MTM Rs |", "|---|---|---|---|---|---|---|---|"] + [f"| {p['index']} | {p['signal']} | {p['K0']}/{p['K1']} | {p['expiry']} | {p['lots']} | {p['target']} | {p['exit_by']} | {p.get('mtm',0):,} |" for p in openp] + [""] + [f"- {p['index']} chart: {tv_link(p['index'])}" for p in openp] + [""]
     if closed_sp: L += ["## Closed spreads", "", "| index | signal | buy/sell | exit | reason | P&L Rs |", "|---|---|---|---|---|---|"] + [f"| {p['index']} | {p['signal']} | {p['K0']}/{p['K1']} | {p['exit_date']} | {p['exit_reason']} | {p['pl']:,} |" for p in closed_sp] + [""]
     tc = [c for c in S["closed"] if c["kind"] == "trend"]
     if tc: L += ["## Closed trend trades", "", "| entry | exit | P&L Rs |", "|---|---|---|"] + [f"| {c['entry_date']} | {c['exit_date']} | {c['pl']:,} |" for c in tc] + [""]
@@ -99,7 +100,7 @@ def report(S, data):
     L += ["## Crypto trend sleeve (BTC, ETH; Rs 50,000 paper each)", ""]
     for nme in CRYPTO:
         t = (S.get("crypto") or {}).get(nme); st = (S.get("crypto_status") or {}).get(nme, {})
-        L.append(f"- {nme}: " + (f"IN since {t['entry_date']} at {t['entry']:,.0f}, unrealised Rs{t.get('mtm',0):,}" if t else "flat") + (f" | latest {st['close']:,.0f} ({st['date']}), {'above' if st.get('above_cloud') else 'not above'} the cloud, Tenkan {'above' if st.get('tenkan_above_kijun') else 'below'} Kijun" if st else ""))
+        L.append(f"- {nme} ([chart]({tv_link(nme)})): " + (f"IN since {t['entry_date']} at {t['entry']:,.0f}, unrealised Rs{t.get('mtm',0):,}" if t else "flat") + (f" | latest {st['close']:,.0f} ({st['date']}), {'above' if st.get('above_cloud') else 'not above'} the cloud, Tenkan {'above' if st.get('tenkan_above_kijun') else 'below'} Kijun" if st else ""))
     if cc: L += ["", "| coin | entry | exit | P&L Rs |", "|---|---|---|---|"] + [f"| {c['kind'][7:]} | {c['entry_date']} | {c['exit_date']} | {c['pl']:,} |" for c in cc]
     L += ["", "*Model prices, paper only. Not advice.*"]; open(REPORT, "w").write("\n".join(L)); return "\n".join(L[:4])
 if __name__ == "__main__":

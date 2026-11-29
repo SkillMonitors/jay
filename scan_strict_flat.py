@@ -3,11 +3,12 @@
 Setup: the latest DAILY candle closes INSIDE a RED Ichimoku cloud (9/26/52) after the previous candle closed BELOW it, and the cloud TOP is perfectly FLAT for the next >= 10 days. Target = the flat cloud top.
 Trade plan printed for each hit (indices: Nifty 50, Bank Nifty, Sensex, Midcap 50; plus the stock list):
   BUY the ATM call, SELL the call ~1.9% above (wide bull call spread), expiry with >= 10 days left, EXIT when the price touches the cloud top, else CLOSE after 10 trading days.
-Usage:  python3 scan_strict_flat.py [--back 3] [--no-stocks]     (--back N also shows setups that appeared in the last N sessions)
+Usage:  python3 scan_strict_flat.py [--back 3] [--no-stocks] [--charts]   (--charts saves Ichimoku chart PNGs of every hit and watchlist name into charts/)     (--back N also shows setups that appeared in the last N sessions)
 Option premiums are MODEL estimates (Black-Scholes, 1.1 x 20-day realised vol) - check real quotes before trading. Data: Yahoo Finance (delayed, daily). This is a research tool, not advice; paper trade first."""
 import sys, math, datetime as dt, calendar
-import numpy as np, pandas as pd, yfinance as yf
-BACK = int(sys.argv[sys.argv.index("--back") + 1]) if "--back" in sys.argv else 1; STOCKS = "--no-stocks" not in sys.argv; WIDTH = 0.019; MINDAYS = 10; HOLD = 10
+import numpy as np, pandas as pd, yfinance as yf, os
+from chart_links import tv_link, make_chart
+BACK = int(sys.argv[sys.argv.index("--back") + 1]) if "--back" in sys.argv else 1; STOCKS = "--no-stocks" not in sys.argv; CHARTS = "--charts" in sys.argv; WIDTH = 0.019; MINDAYS = 10; HOLD = 10
 IDX = {"Nifty 50": ("^NSEI", 50, 65, True), "Bank Nifty": ("^NSEBANK", 100, 30, False), "Sensex": ("^BSESN", 100, 20, False), "Nifty Midcap 50": ("^NSEMDCP50", 25, 120, False)}
 def ncdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 def call(S, K, T, v, r=0.065):
@@ -38,8 +39,8 @@ def check(df, back):
         if np.isnan(win).any() or not np.all(win == win[0]): continue
         if C[i - 1] < bot[i - 1] and bot[i] <= C[i] <= top[i] and Ap[i] < Bp[i] and C[i] < top[i]: hits.append(i)
     j = N - 1; win = top[j:j + 10]; state = None
-    if not np.isnan(bot[j]) and Ap[j] < Bp[j] and not np.isnan(win).any() and np.all(win == win[0]):
-        state = dict(top=top[j], bot=bot[j], close=C[j], dist_bottom=100 * (bot[j] / C[j] - 1), dist_top=100 * (top[j] / C[j] - 1))
+    if not np.isnan(bot[j]) and Ap[j] < Bp[j] and not np.isnan(win).any() and np.all(win == win[0]) and ((C[j] < bot[j] and 100 * (bot[j] / C[j] - 1) <= 6) or bot[j] <= C[j] < top[j]):   # BELOW a flat-top red cloud within 6% of entering it, or already INSIDE it
+        state = dict(where=('INSIDE the cloud (entry already passed)' if C[j] >= bot[j] else 'BELOW the cloud'), top=top[j], bot=bot[j], close=C[j], dist_bottom=100 * (bot[j] / C[j] - 1), dist_top=100 * (top[j] / C[j] - 1))
     return hits, state
 def plan(name, df, i, step, lot, weekly):
     Ap, Bp, top, bot = cloud(df); S0 = df.Close.iloc[i]; d0 = df.index[i].date(); target = top[i]
@@ -57,25 +58,30 @@ def stock_list():
     try: return sorted(pd.read_csv("stocks_daily.csv.gz", usecols=["Ticker"]).Ticker.unique())
     except Exception: return []
 if __name__ == "__main__":
-    out = []; watch = []; asof = None
+    out = []; watch = []; asof = None; DFS = {}
+    if CHARTS: os.makedirs('charts', exist_ok=True)
     for name, (sym, step, lot, weekly) in IDX.items():
         df = get(sym)
         if df is None: print(f"  (no data for {name})"); continue
-        asof = df.index[-1].date(); hits, st = check(df, BACK)
+        asof = df.index[-1].date(); DFS[name] = df; hits, st = check(df, BACK)
         for i in hits: out.append(plan(name, df, i, step, lot, weekly))
         if st and not hits: watch.append((name, st))
     if STOCKS:
         for tk in stock_list():
             df = get(tk.replace("&", "%26") + ".NS") if False else get(tk + ".NS")
             if df is None: continue
-            hits, st = check(df, BACK)
+            DFS[tk] = df; hits, st = check(df, BACK)
             for i in hits: out.append(plan(tk, df, i, 1.0 if df.Close.iloc[-1] < 500 else 5.0 if df.Close.iloc[-1] < 5000 else 10.0, None, False))
             if st and not hits: watch.append((tk, st))
     print(f"\nSTRICT FLAT-CLOUD SCAN | data up to {asof} | looking back {BACK} session(s)\n" + "=" * 100)
     if out:
         R = pd.DataFrame(out); pd.set_option("display.width", 250); pd.set_option("display.max_columns", 30); print("SETUPS FOUND:"); print(R.to_string(index=False)); R.to_csv("scan_strict_flat_latest.csv", index=False)
-        for r in out: print(f"\n>>> {r['name']}: closed {r['close']} inside the red cloud (signal {r['signal_date']}). Target = flat cloud top {r['target']} (+{r['target_pct']}%). Plan: BUY {r['buy_call']} call / SELL {r['sell_call']} call, expiry {r['expiry']}; exit at target, else close by {r['time_exit_date']}. Est. cost per lot Rs{r['est_pay_per_lot_Rs']}, max profit Rs{r['max_profit_per_lot_Rs']} (model)")
+        for r in out:
+            print(f"\n>>> {r['name']}: closed {r['close']} inside the red cloud (signal {r['signal_date']}). Target = flat cloud top {r['target']} (+{r['target_pct']}%). Plan: BUY {r['buy_call']} call / SELL {r['sell_call']} call, expiry {r['expiry']}; exit at target, else close by {r['time_exit_date']}. Est. cost per lot Rs{r['est_pay_per_lot_Rs']}, max profit Rs{r['max_profit_per_lot_Rs']} (model)\n    TradingView: {tv_link(r['name'])}")
+            if CHARTS: print(f"    chart image: {make_chart(r['name'], DFS[r['name']], 'charts/' + r['name'].replace(' ', '_') + '_setup.png', 'STRICT FLAT-CLOUD SETUP today')}")
     else: print("No new strict flat-cloud setups.")
-    print("\nWATCHLIST (currently in a red cloud with a flat top, but NO fresh entry today):")
-    for n, s in watch: print(f"  {n:16s} close {s['close']:.2f} | cloud {s['bot']:.2f}-{s['top']:.2f} | bottom is {s['dist_bottom']:+.1f}% away, flat top {s['dist_top']:+.1f}% away")
+    print("\nWATCHLIST (flat-top red cloud: BELOW it within 6% = could trigger soon; INSIDE it = entry already passed, price still short of the flat top):")
+    for n, st_ in watch:
+        print(f"  {n:16s} {st_['where']} | close {st_['close']:.2f} | cloud {st_['bot']:.2f}-{st_['top']:.2f} | cloud bottom {st_['dist_bottom']:+.1f}% from the close, flat top {st_['dist_top']:+.1f}% above the close\n      TradingView: {tv_link(n)}")
+        if CHARTS: print(f"      chart image: {make_chart(n, DFS[n], 'charts/' + n.replace(' ', '_').replace('&', '_') + '_watch.png', 'WATCH: %s; flat top %+.1f%% from the close' % (st_['where'], st_['dist_top']))}")
     if not watch: print("  none")
