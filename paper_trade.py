@@ -16,18 +16,20 @@ CAP = 1_000_000; RISK = 20_000; RISK_CAP = 60_000; TREND_AMT = 400_000; HOLD = 1
 CRYPTO = {"BTC": ("BTC-USD", 50_000), "ETH": ("ETH-USD", 50_000)}
 IDX = {"Nifty 50": ("^NSEI", 50, 65, True), "Bank Nifty": ("^NSEBANK", 100, 30, False), "Nifty Midcap 50": ("^NSEMDCP50", 25, 120, False)}
 REPLAY = sys.argv[sys.argv.index("--replay") + 1] if "--replay" in sys.argv else None
-TAG = "paper_replay_" if REPLAY else "paper_"; STATE = f"{TAG}state.json"; LOG = f"{TAG}log.csv"; REPORT = f"{TAG}report.md"
+REBUILD = sys.argv[sys.argv.index("--rebuild") + 1] if "--rebuild" in sys.argv else None   # stateless mode: start from an empty account on this date and replay forward to the latest close
+TAG = "paper_replay_" if REPLAY else ("paper_rebuild_" if REBUILD else "paper_"); STATE = f"{TAG}state.json"; LOG = f"{TAG}log.csv"; REPORT = f"{TAG}report.md"
 def bs_spread(S, K0, K1, T, iv): return call(S, K0, T, iv) - call(S, K1, T, iv)
 def load():
-    if os.path.exists(STATE) and not REPLAY: return json.load(open(STATE))
+    if os.path.exists(STATE) and not REPLAY and not REBUILD: return json.load(open(STATE))
     return dict(cash_note="paper", last_processed=None, spreads=[], trend=None, closed=[], events=[], crypto={}, crypto_last=None)
 def vol(df, i): rv = np.log(df.Close).diff().rolling(20).std().iloc[i] * math.sqrt(252); return 1.1 * rv
 def log_event(S, msg, kind):
-    S["events"].append(dict(time=dt.datetime.now().isoformat(timespec="seconds"), kind=kind, msg=msg)); print(f"[{kind}] {msg}"); return msg
+    S["events"].append(dict(time=dt.datetime.now().isoformat(timespec="seconds"), bar=S.get("_cur"), kind=kind, msg=msg)); print(f"[{kind}] {msg}"); return msg
 def process(S, data, dates, new_alerts):
     nf = data["Nifty 50"]; tenk = ((nf.High.rolling(9).max() + nf.Low.rolling(9).min()) / 2).values; kij = ((nf.High.rolling(26).max() + nf.Low.rolling(26).min()) / 2).values
     Ap, Bp, top, bot = cloud(nf)
     for d in dates:
+        S["_cur"] = str(d.date())
         # ---- update open spreads
         for p in [q for q in S["spreads"] if q["status"] == "open"]:
             df = data[p["index"]]; i = df.index.get_loc(d) if d in df.index else None
@@ -95,7 +97,7 @@ def process_crypto(S, cdata, start, new_alerts):
         for i in range(1, len(df)):
             d = df.index[i]
             if d < start: continue
-            t = S["crypto"].get(name)
+            S["_cur"] = str(d.date()); t = S["crypto"].get(name)
             if t is None and not np.isnan(top[i]) and not np.isnan(top[i - 1]) and C[i] > top[i] and C[i - 1] <= top[i - 1]:
                 S["crypto"][name] = dict(entry_date=str(d.date()), entry=float(C[i]), amount=amt); new_alerts.append(log_event(S, f"ENTRY CRYPTO {name}: daily close {C[i]:,.0f} broke ABOVE the cloud top ({top[i]:,.0f}) on {d.date()} (candle closes 00:00 UTC = 05:30 IST). PAPER BUY Rs{amt:,} of {name} (1x, long only); sell when Tenkan crosses below Kijun. Chart: {tv_link(name)}", "ENTRY"))
             elif t is not None and tenk[i] < kij[i] and tenk[i - 1] >= kij[i - 1] and str(d.date()) > t["entry_date"]:
@@ -128,12 +130,19 @@ if __name__ == "__main__":
         d = get(sym)
         if d is not None: d = d[d.index.date < dt.datetime.now(dt.timezone.utc).date()]; cdata[n] = d      # drop today's unfinished UTC candle
     S = load(); cal = data["Nifty 50"].index; last = cal[-1]
-    start = pd.Timestamp(REPLAY) if REPLAY else (pd.Timestamp(S["last_processed"]) + pd.Timedelta(days=1) if S["last_processed"] else last)   # first live run: only the latest bar (no back-filling)
+    start = pd.Timestamp(REPLAY or REBUILD) if (REPLAY or REBUILD) else (pd.Timestamp(S["last_processed"]) + pd.Timedelta(days=1) if S["last_processed"] else last)   # first live run: only the latest bar (no back-filling)
     dates = [d for d in cal if d >= start and d <= last]; alerts = []
     if not dates: print(f"Already up to date (last processed {S['last_processed']}, latest data {last.date()}). Nothing new.")
     else: process(S, data, dates, alerts)
     if cdata:
-        cstart = pd.Timestamp(REPLAY) if REPLAY else (pd.Timestamp(S["crypto_last"]) + pd.Timedelta(days=1) if S.get("crypto_last") else max(d.index[-1] for d in cdata.values()))
+        cstart = pd.Timestamp(REPLAY or REBUILD) if (REPLAY or REBUILD) else (pd.Timestamp(S["crypto_last"]) + pd.Timedelta(days=1) if S.get("crypto_last") else max(d.index[-1] for d in cdata.values()))
         process_crypto(S, cdata, cstart, alerts)
     json.dump(S, open(STATE, "w"), indent=1); pd.DataFrame(S["events"]).to_csv(LOG, index=False); print("\n" + report(S, data)); print(f"\nALERTS THIS RUN: {len(alerts)}")
-    for a in alerts: print("  *", a)
+    lastbar = {str(cal[-1].date())} | {str(d.index[-1].date()) for d in cdata.values()}
+    ev = {e["msg"]: e.get("bar") for e in S["events"]}
+    if REBUILD:
+        today = [a for a in alerts if ev.get(a) in lastbar]; earlier = [a for a in alerts if a not in today]
+        print(f"\nNEW ON THE LATEST BAR ({', '.join(sorted(lastbar))}): {len(today)}"); [print("  *", a) for a in today]
+        print(f"EARLIER EVENTS SINCE THE {REBUILD} START (already reported on earlier days): {len(earlier)}"); [print("  -", a) for a in earlier]
+    else:
+        for a in alerts: print("  *", a)

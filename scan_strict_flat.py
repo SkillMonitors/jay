@@ -73,7 +73,10 @@ def plan_bear(name, df, i, step, lot, weekly):
 def get(sym):
     d = yf.download(sym, period="2y", interval="1d", progress=False, auto_adjust=False)
     if d is None or len(d) == 0: return None
-    d.columns = [c[0] if isinstance(c, tuple) else c for c in d.columns]; return d[["Open", "High", "Low", "Close"]].dropna()
+    d.columns = [c[0] if isinstance(c, tuple) else c for c in d.columns]; d = d[["Open", "High", "Low", "Close"]].dropna()
+    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+    if '-USD' not in sym and len(d) and d.index[-1].date() == now.date() and (now.hour, now.minute) < (15, 45): d = d.iloc[:-1]      # NSE candle of today is still forming - never act on it
+    return d
 def stock_list():
     try: return sorted(pd.read_csv("stocks_daily.csv.gz", usecols=["Ticker"]).Ticker.unique())
     except Exception: return []
