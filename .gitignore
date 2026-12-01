@@ -4,4 +4,5 @@ __pycache__/
 nohup.out
 scan_strict_flat_latest.csv
 paper_replay_*
+paper_rebuild_*
 charts/
